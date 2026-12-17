@@ -21,7 +21,7 @@ jobs:
       - name: Align and push
         env:
           UPSTREAM: https://github.com/crdroidandroid/android_vendor_themes.git
-          BRANCH: 17.0
+          BRANCH: '17.0'
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -uo pipefail
