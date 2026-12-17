@@ -1,0 +1,104 @@
+name: android_vendor_themes
+
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-android-vendor-themes-17-0
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Align with upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Align and push
+        env:
+          UPSTREAM: https://github.com/crdroidandroid/android_vendor_themes.git
+          BRANCH: 17.0
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          WORK="${RUNNER_TEMP}/repo"
+          DEADLINE=$(( $(date +%s) + 3300 ))
+          FORK="https://github.com/${GITHUB_REPOSITORY}.git"
+
+          if [ -n "${GH_TOKEN:-}" ]; then
+            echo "::add-mask::${GH_TOKEN}"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+          fi
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          fetch_upstream() {
+            local i
+            for i in 1 2 3 4 5; do
+              if git -C "${WORK}" fetch --quiet --no-tags upstream "+refs/heads/${BRANCH}:refs/remotes/upstream/${BRANCH}"; then
+                return 0
+              fi
+              echo "fetch upstream failed (try ${i}), waiting"
+              sleep 10
+            done
+            return 1
+          }
+
+          align() {
+            local up
+            up=$(git -C "${WORK}" rev-parse "refs/remotes/upstream/${BRANCH}") || return 1
+            if ! git -C "${WORK}" read-tree -u --reset "refs/remotes/upstream/${BRANCH}"; then
+              echo "::error::read-tree failed"
+              return 1
+            fi
+            if ! git -C "${WORK}" checkout -q HEAD -- .github; then
+              echo "::error::restore .github failed"
+              return 1
+            fi
+            git -C "${WORK}" add -A
+            if git -C "${WORK}" diff --cached --quiet; then
+              echo "already aligned with upstream/${BRANCH} ${up:0:7}"
+              return 3
+            fi
+            if ! git -C "${WORK}" commit -q -m "sync: follow upstream ${up}"; then
+              echo "::error::commit failed"
+              return 1
+            fi
+            if ! git -C "${WORK}" push --quiet origin "HEAD:refs/heads/${BRANCH}"; then
+              echo "::error::push failed"
+              return 1
+            fi
+            echo "pushed $(git -C "${WORK}" rev-parse --short HEAD) -> ${BRANCH}"
+            return 0
+          }
+
+          if ! git clone --quiet --branch "${BRANCH}" "${FORK}" "${WORK}"; then
+            echo "::error::clone failed"
+            exit 1
+          fi
+          git -C "${WORK}" remote add upstream "${UPSTREAM}"
+
+          IDLE=0
+          while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
+            if ! fetch_upstream; then
+              echo "::warning::upstream unreachable this round, retry in 60s"
+              sleep 60
+              continue
+            fi
+            rc=0
+            align || rc=$?
+            case "${rc}" in
+              0) IDLE=0 ;;
+              3) IDLE=$((IDLE + 1)) ;;
+              *) exit 1 ;;
+            esac
+            if [ "${IDLE}" -ge 3 ]; then
+              echo "no update for ${IDLE} rounds, stop early"
+              break
+            fi
+            sleep 300
+          done
